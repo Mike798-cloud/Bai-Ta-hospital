@@ -42,6 +42,7 @@
   let sideTab = 'evidence';
   let audioCtx = null;
   let ambientNodes = [];
+  let morseAudio = null;
   let portalView = null;
   let autoSupportTimer = null;
 
@@ -49,6 +50,23 @@
     staff: 'p1', handover: 'p2', call: 'p3', emr: 'p4', pacs: 'p5', maintenance: 'p6',
     cctv: 'p7', floorplan: 'p8', logs: 'p9', scene: 'p10', board: 'p11'
   };
+
+  const MORSE_GROUPS = [
+    { codes: ['...', '---', '...'], label: '第1组：点点点，划划划，点点点' },
+    { codes: ['-...', '--...', '-----'], label: '第2组：划点点点，划划点点点，划划划划划' },
+    { codes: ['-----', '-----', '.----', '--...'], label: '第3组：划划划划划，划划划划划，点划划划划，划划点点点' },
+    { codes: ['---', '..---'], label: '第4组：划划划，点点划划划' }
+  ];
+
+  function morseTrackHtml() {
+    return MORSE_GROUPS.map((group, groupIndex) => `
+      <div class="morse-group" role="img" aria-label="${group.label}">
+        <div class="morse-group-label"><b>第 ${groupIndex + 1} / 4 组</b><span>${group.codes.length} 个字符</span></div>
+        <div class="morse-letters" aria-hidden="true">
+          ${group.codes.map(code => `<span class="morse-letter">${[...code].map(symbol => `<i class="morse-symbol ${symbol === '.' ? 'dot' : 'dash'}"></i>`).join('')}</span>`).join('')}
+        </div>
+      </div>`).join('');
+  }
 
   const PORTAL_LABELS = {
     home: ['首页', '⌂'],
@@ -229,6 +247,11 @@
 
   function go(id, record = true) {
     if (!unlocked(id)) { toast('该院内页面暂未取得访问权限'); return; }
+    if (state.current === 'call' && id !== 'call' && morseAudio) {
+      morseAudio.pause();
+      morseAudio.currentTime = 0;
+      morseAudio = null;
+    }
     portalView = null;
     state.current = id;
     state.visits[id] = (state.visits[id] || 0) + 1;
@@ -328,6 +351,36 @@
   function result(id, ok, t) {
     const n = $('#' + id, E.page);
     if (n) n.innerHTML = `<div class="${ok ? 'success-box' : 'error-box'}">${t}</div>`;
+  }
+
+  async function playMorseTrack(button) {
+    const statusNode = $('#morseAudioStatus', E.page);
+    if (morseAudio) {
+      morseAudio.pause();
+      morseAudio.currentTime = 0;
+    }
+    const audio = new Audio('assets/audio/call_line_morse.wav');
+    morseAudio = audio;
+    audio.volume = Math.max(0, Math.min(1, state.settings.volume / 100));
+    button.disabled = true;
+    button.textContent = '播放中…';
+    if (statusNode) statusNode.textContent = '正在播放完整四组 CALL LINE 脉冲。';
+    let finished = false;
+    const finish = message => {
+      if (finished) return;
+      finished = true;
+      if (morseAudio === audio) morseAudio = null;
+      button.disabled = false;
+      button.textContent = '播放完整呼叫线';
+      if (statusNode) statusNode.textContent = message;
+    };
+    audio.addEventListener('ended', () => finish('播放完成；可对照下方四组灯条逐字符记录。'), { once: true });
+    audio.addEventListener('error', () => finish('音频未能载入，请直接使用下方完整可视灯条。'), { once: true });
+    try {
+      await audio.play();
+    } catch (e) {
+      finish('浏览器阻止了音频播放，请再次点击；可视灯条不受影响。');
+    }
   }
 
   const SITE_ARTICLES = {
@@ -913,11 +966,13 @@
     status('呼叫线路离线缓存：检测到重复脉冲');
     E.page.innerHTML = moduleShell('护士呼叫控制台', 'NURSE-CALL // B7 // 00:17:03', `
       <div class="system-dark">
-        <div class="terminal-card"><h2>三轨录音分离</h2><div class="track-controls"><label><input type="checkbox" checked> 心跳模拟</label><label><input type="checkbox" checked> 氧气蜂鸣</label><label><input type="checkbox" checked> 呼叫线路</label></div><div class="media-frame dark-media"><img class="media-safe waveform-img" src="assets/waveform_monitor.webp" alt="护士呼叫系统三轨历史波形"></div></div>
-        <div class="terminal-card"><h3>离线培训资料</h3><p>旧系统把呼叫灯的短闪与长闪保存为脉冲记录；分组之间会留下明显长间隔。</p><p>培训资料并未为本条记录提供现成转写，字符表可在医院历史培训页面查阅。</p><button type="button" class="mini-btn dark-btn" data-portal="departments">护理培训资料</button></div>
+        <div class="terminal-card"><h2>三轨录音分离</h2><div class="track-controls"><label><input type="checkbox" checked disabled> 心跳模拟</label><label><input type="checkbox" checked disabled> 氧气蜂鸣</label><label><input type="checkbox" checked disabled> 呼叫线路</label></div><div class="media-frame dark-media"><img class="media-safe waveform-img" src="assets/waveform_monitor.webp?v=20260903-morse" alt="护士呼叫系统三轨历史波形；最下方蓝线包含完整四组人工呼叫脉冲"></div></div>
+        <div class="terminal-card morse-reader"><div class="morse-reader-head"><div><span>FILTERED CHANNEL</span><h3>过滤后的 CALL LINE</h3></div><button type="button" id="playMorse" class="mini-btn dark-btn">播放完整呼叫线</button></div><p>短闪为点，长闪为划。同一字符内间隔最短，字符之间稍长；四个独立面板代表四次长停顿分组。</p><div id="pulseStrip" class="morse-track">${morseTrackHtml()}</div><div class="morse-legend"><span><i class="morse-symbol dot"></i>短闪 / 点</span><span><i class="morse-symbol dash"></i>长闪 / 划</span><span>共 4 组 · 12 个字符</span></div><div id="morseAudioStatus" class="morse-audio-status" role="status" aria-live="polite">可播放声音，也可只看完整可视灯条解题。</div></div>
+        <div class="terminal-card"><h3>离线培训资料</h3><p>培训资料未提供本条记录的现成转写；完整字符表可在医院历史培训页面查阅。</p><button type="button" class="mini-btn dark-btn" data-portal="departments">护理培训资料</button></div>
         <div class="terminal-card"><h2>解码输入</h2><div class="answer-row"><input id="morseAnswer" placeholder="四组内容"><button id="morseSubmit" class="btn btn-primary">提交</button></div><div id="morseResult"></div>${collect('c4','17')}</div>
       </div>`,'呼');
     if (state.completed.p3) result('morseResult', true, '已解码：SOS / B70 / 0017 / O₂。');
+    $('#playMorse', E.page).onclick = e => playMorseTrack(e.currentTarget);
     $('#morseSubmit', E.page).onclick = () => {
       const a = $('#morseAnswer', E.page).value.toUpperCase().replace(/[\/|,，]+/g, ' ').replace(/\s+/g, ' ').trim();
       if (a === 'SOS B70 0017 O2') {
